@@ -1,10 +1,14 @@
-import streamlit as st
+import os
 import cv2
 import numpy as np
-import os
+import streamlit as st
 
-from color import extract_color_histogram
-from texture import extract_texture_features
+from colour import extract_color_histogram_from_image
+from texture import extract_texture_features_from_image
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_DATASET_PATH = os.path.join(BASE_DIR, "dataset", "training_set")
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
 
 st.set_page_config(page_title="CBIR Image Retrieval")
 
@@ -18,34 +22,52 @@ uploaded_file = st.file_uploader(
     type=["jpg", "jpeg", "png"]
 )
 
-dataset_path = "dataset/images"
-
-def compare_features(img1, img2):
-    color1 = cv2.calcHist(
-        [img1], [0, 1], None,
-        [50, 60], [0, 180, 0, 256]
+def compare_features(color1, texture1, color2, texture2):
+    color_score = float(
+        cv2.compareHist(
+            color1.astype(np.float32),
+            color2.astype(np.float32),
+            cv2.HISTCMP_CORREL
+        )
     )
-    color2 = cv2.calcHist(
-        [img2], [0, 1], None,
-        [50, 60], [0, 180, 0, 256]
+    color_score = max(0.0, color_score)
+
+    hist1 = texture1[:256].astype(np.float32)
+    hist2 = texture2[:256].astype(np.float32)
+    hist_score = float(
+        cv2.compareHist(hist1, hist2, cv2.HISTCMP_CORREL)
     )
+    hist_score = max(0.0, hist_score)
 
-    color_score = cv2.compareHist(
-        color1, color2, cv2.HISTCMP_CORREL
-    )
-
-    gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
-    gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
-
-    gray2 = cv2.resize(gray2, (gray1.shape[1], gray1.shape[0]))
-
-    texture_score = 1 / (
-        1 + np.mean(np.abs(
-            gray1.astype(float) - gray2.astype(float)
-        ))
+    edge_std1 = float(texture1[257])
+    edge_std2 = float(texture2[257])
+    edge_score = 1.0 / (
+        1.0 + abs(edge_std1 - edge_std2) / (edge_std1 + edge_std2 + 1e-6)
     )
 
+    texture_score = 0.7 * hist_score + 0.3 * edge_score
     return color_score, texture_score
+
+@st.cache_data(show_spinner="Indexing dataset images...")
+def build_dataset_index(dataset_path):
+    index = []
+
+    for root, _, files in os.walk(dataset_path):
+        for filename in sorted(files):
+            if not filename.lower().endswith(IMAGE_EXTENSIONS):
+                continue
+
+            path = os.path.join(root, filename)
+            image = cv2.imread(path)
+            if image is None:
+                continue
+
+            rel_name = os.path.relpath(path, dataset_path).replace("\\", "/")
+            color_feat = extract_color_histogram_from_image(image)
+            texture_feat = extract_texture_features_from_image(image)
+            index.append((rel_name, path, color_feat, texture_feat))
+
+    return index
 
 if uploaded_file is not None:
     query_bytes = np.asarray(
@@ -61,36 +83,38 @@ if uploaded_file is not None:
             caption="Uploaded Image"
         )
 
-        if os.path.isdir(dataset_path):
-            results = []
+        if os.path.isdir(DEFAULT_DATASET_PATH):
+            dataset_index = build_dataset_index(DEFAULT_DATASET_PATH)
 
-            for filename in os.listdir(dataset_path):
-                path = os.path.join(dataset_path, filename)
+            if not dataset_index:
+                st.warning("No valid images found in dataset/training_set.")
+            else:
+                query_color = extract_color_histogram_from_image(query_image)
+                query_texture = extract_texture_features_from_image(query_image)
 
-                image = cv2.imread(path)
+                results = []
+                for rel_name, path, color_feat, texture_feat in dataset_index:
+                    color_score, texture_score = compare_features(
+                        query_color, query_texture, color_feat, texture_feat
+                    )
+                    score = 0.6 * color_score + 0.4 * texture_score
+                    results.append((rel_name, path, score, color_score, texture_score))
 
-                if image is None:
-                    continue
+                results.sort(key=lambda x: x[2], reverse=True)
 
-                color_score, texture_score = compare_features(
-                    query_image, image
-                )
+                st.subheader(f"Similar Images (searched {len(dataset_index)} images)")
 
-                score = (
-                    0.6 * color_score +
-                    0.4 * texture_score
-                )
-
-                results.append((filename, score, image))
-
-            results.sort(key=lambda x: x[1], reverse=True)
-
-            st.subheader("Similar Images")
-
-            for filename, score, image in results[:5]:
-                st.image(
-                    cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
-                    caption=f"{filename} | Score: {score:.3f}"
-                )
+                for rel_name, path, score, color_score, texture_score in results[:5]:
+                    image = cv2.imread(path)
+                    if image is not None:
+                        st.image(
+                            cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
+                            caption=(
+                                f"{rel_name} | Score: {score:.3f} "
+                                f"(Colour: {color_score:.3f}, Texture: {texture_score:.3f})"
+                            )
+                        )
         else:
-            st.warning("Please create dataset/images folder and add images.")
+            st.warning(f"Dataset folder not found: {DEFAULT_DATASET_PATH}")
+    else:
+        st.error("Could not decode the uploaded image. Please upload a valid JPG or PNG file.")

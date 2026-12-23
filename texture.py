@@ -1,11 +1,9 @@
 import cv2
 import numpy as np
 
-def extract_texture_features(image_path):
-    image = cv2.imread(image_path)
-
+def extract_texture_features_from_image(image):
     if image is None:
-        raise ValueError("Image not found")
+        raise ValueError("Invalid image")
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
@@ -29,4 +27,13 @@ def extract_texture_features(image_path):
 
     return features
 
-print("Texture Feature Extraction Ready!")
+def extract_texture_features(image_path):
+    image = cv2.imread(image_path)
+
+    if image is None:
+        raise ValueError("Image not found")
+
+    return extract_texture_features_from_image(image)
+
+if __name__ == "__main__":
+    print("Texture Feature Extraction Ready!")
